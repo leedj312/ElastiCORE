@@ -54,7 +54,8 @@ entity:
       closedAt: timestamp @stamp(CLOSED)    # close or cancel: whichever moves it to CLOSED records when
       deletedAt: timestamp @deleted         # a delete (CLOSED and not billed) keeps the row
       total:    bigdecimal(14.2) @compute(sum(entries.amount))
-      entries:  List<TicketEntry> @OneToMany(mappedBy="ticket") @dtype(List<TicketEntryDTO>)
+      # noEntries: no entry, a deleted one (@deleted) not counted
+      entries:  List<TicketEntry> @OneToMany(mappedBy="ticket") @dtype(List<TicketEntryDTO>) @searchFlag(noEntries, isEmpty)
     states:
       status:
         initial: OPEN
@@ -77,6 +78,23 @@ entity:
       rate:    bigdecimal(12.2) @snapshot(product.price)
       amount:  bigdecimal(14.2) @compute(rate * hours)
       deletedAt: timestamp @deleted   # kept with its ticket
+
+  # Who comes to the desk. @jsonview on the meta line puts @view in force: the pin is sent when the visit is made and no
+  # answer shows it, the desk is said later; the phone in the value object is shown masked (VisitorViewTest).
+  Visitor:
+    meta: entity @root @editable @expose(20) @jsonview -- 방문자
+    fields:
+      visitorId: long @id @sequence @view(read)
+      name:      string(50)!
+      pin:       string(10) @view(create)
+      desk:      string(20) @view(update,read)
+      contact:   VisitorContact @Embedded
+
+  VisitorContact:
+    meta: entity @embeddable
+    fields:
+      phone: string(20) @env:maskphone
+      mail:  string(100)
 
 dto:
   TicketEntryDTO:

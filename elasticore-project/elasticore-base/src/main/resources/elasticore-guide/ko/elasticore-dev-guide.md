@@ -3,9 +3,9 @@
 ## 1. 코드 생성 파이프라인
 
 ```bash
-./gradlew elcore                # 코드 생성 (기본)
-./gradlew elcore -Pmode=valid   # 검증 모드 (파일 쓰기 없이 diff 확인)
-./gradlew elcore -Pmode=clean   # 생성 코드 삭제
+./gradlew elcore                # 코드 생성: 3.0 코드, output = 'v2' 면 2.x 코드 (-Pv2 는 그 한 번만)
+./gradlew elcore -Pmode=valid   # 파일을 쓰지 않고 점검 (3.0 코드: elcoreValidate 와 같음)
+./gradlew elcore -Pmode=clean   # 2.x 가 생성한 파일 삭제 (2.x 코드만)
 ```
 
 - `@ElastiCore` 어노테이션 프로세서가 `src/main/resources/blueprint/{domain}/` 하위 YAML 모델 파일을 로드
@@ -26,7 +26,7 @@
 
 - 원격 리소스(HTTP) 다운로드를 스킵하고 로컬 캐시만 사용
 - CI/CD 파이프라인에서 `./gradlew elcore -Pmode=valid` 를 빌드 전 단계로 활용 가능
-- 3.0 규칙 엔진(`elcore3`, 기본값) 프로젝트: `./gradlew elcoreValidate` (`elasticore-rule-guide.md` 의 "CI 에서 점검")
+- 위 표는 2.x 의 것입니다. 3.0 코드(기본값) 프로젝트에서는 같은 명령이 `elcoreValidate` 를 실행합니다 (`elasticore-rule-guide.md` 의 "CI 에서 점검")
 
 ### 멀티 모듈 통합 생성
 
@@ -60,6 +60,7 @@ task elcore(type: JavaExec) {
 - `elasticore.modules` 가 설정되면 멀티 모듈 모드로 동작
 - 모든 모듈의 모델을 먼저 로드한 후, 각 모듈의 `src/main/java`에 코드 생성
 - cross-module entity 참조 시 import가 정상 생성됨
+- 이 태스크는 2.x 생성기입니다. 소스가 3.0 코드인 프로젝트(`.elasticore/generated-base.zip`)에서는 아무것도 쓰지 않고 멈춥니다(3.0.261221 까지는 그 위에 2.x 코드를 썼습니다). 그런 프로젝트에서는 플러그인의 `elcore` 를 쓰십시오
 - `-Pmode=valid` 검증 모드도 멀티 모듈에서 동작
 
 ---
@@ -156,7 +157,7 @@ CoreService 는 요청이 엔티티를 쓴 뒤, 저장 직전에 훅을 부릅�
 | 훅 | 언제 쓰나 |
 |---|---|
 | `beforeSave(entity)` | 엔티티만 보고 끝낼 일: 합계 재계산, 상태 찍기 |
-| `beforeSave(entity, request)` | 요청이 **무엇을 실어왔는지** 알아야 할 일: 비밀번호 해시 |
+| `beforeSave(entity, request)` | 요청이 **무엇을 실어왔는지** 알아야 할 일: `@password` 가 아닌 비밀번호의 해시 |
 
 ```java
 // 비밀번호는 요청에 있을 때만 해시 - 네 경로 각각을 override 할 필요 없음
@@ -165,6 +166,8 @@ protected void beforeSave(Customer customer, CustomerDTO request) {
     if (request.getPassword() != null) customer.setPassword(passwords.encode(request.getPassword()));
 }
 ```
+- `@password` 필드에는 쓰지 않습니다(부모에게서 물려받은 것도 같습니다). 서비스가 `beforeSave` 보다 먼저 해시하므로, 여기서 또 하면
+  해시의 해시가 저장되어 아무도 로그인할 수 없습니다.
 - 기본 `beforeSave(entity, request)` 는 `beforeSave(entity)` 를 부르므로 둘 중 하나만 override 해도 됩니다.
 - 새 주문의 가격·합계처럼 "처음 저장될 때만" 할 일은 상태로 구분합니다: `if (order.getStatus() == null) order.place(...)`.
 - **거절해도 안전합니다.** `beforeSave` 에서 예외를 던지면(쓰기가 하는 검사 - 없는 행을 가리키는 참조, 불변식,
@@ -335,8 +338,8 @@ Specification<VendorInfo> spec = Q.VendorInfo.vendorName(Op.ILIKE, "acme");
 **DSL `@search` vs 런타임 `Op` 차이:**
 - `@search` -> MapperSrcPublisher가 빌드타임에 Specification 코드 생성 (기호: `>`, `>=`, `like` 등)
 - `Op` -> 런타임에 프로그래밍 방식으로 Specification 생성 (NEQ, IS_NULL, 대소문자 무시 `I*` 등 추가 연산 지원)
-- `IS_NULL` / `IS_NOT_NULL` 은 DSL 로도 됩니다: `@search(isnull)` 이 검색 DTO 에 `<필드>Empty: Boolean` 을 만들고
-  `true` 면 `isNull`, `false` 면 `isNotNull` 을 생성합니다 (v3 번들, annotation-guide 3.4.1). 그 필드 하나만
+- `IS_NULL` / `IS_NOT_NULL` 은 DSL 로도 됩니다: `@searchFlag(<필드>Empty, isNull)` 이 검색 DTO 에 `<필드>Empty: Boolean` 을 만들고
+  `true` 면 `isNull`, `false` 면 `isNotNull` 을 생성합니다 (v3 번들, annotation-guide 3.4.2. `isNotNull`, `isTrue`/`isFalse`, `isEmpty`/`isNotEmpty` 도 됨). 그 필드 하나만
   비어 있는지 보면 되는 검색이면 `Q`/`Op` 를 손으로 쓰지 않아도 됩니다.
 
 ---
@@ -380,6 +383,60 @@ JoinSpec<RentCompany> query = Q.$RentCompany.joinSpec();
 .select(Q.RentCompany.getComName(), "name")
 ```
 
+### Group by와 집계
+쿼리 하나가 그룹마다 한 행을 돌려주고, 각 열은 그 그룹의 행에 대한 집계이며, 조건이 있으면 열마다 자기 조건을
+가집니다. 예를 들어 고객별 요약을 네이티브 SQL 없이 씁니다:
+
+```java
+List<CustomerOrderSummary> rows = Q.PurchaseOrder.joinSpec()
+        .where(Q.PurchaseOrder.status(Op.NEQ, OrderStatus.CANCELLED))
+        .groupBy(Q.PurchaseOrder.customer().getCustomerId(), "customerId")
+        .count("placed")                                                           // COUNT(1)
+        .count("notShipped", Q.PurchaseOrder.status(Op.NEQ, OrderStatus.SHIPPED))  // COUNT(CASE WHEN ... THEN 1 END)
+        .sum(Q.PurchaseOrder.getTotal(), "revenue",
+                Q.PurchaseOrder.status(Op.EQ, OrderStatus.SHIPPED))                // SUM(CASE WHEN ... THEN total END)
+        .having("placed", Op.GTE, 2)                                               // HAVING COUNT(1) >= 2
+        .orderByDesc("revenue")
+        .list(em, CustomerOrderSummary.class);
+
+public class CustomerOrderSummary {   // filled by alias
+    private Long customerId;
+    private Integer placed;           // a COUNT is a Long; an Integer field takes it too
+    private Long notShipped;
+    private Money revenue;            // the sum of a money field is a Money
+}
+```
+
+- `groupBy(field, alias)`는 행을 필드로 묶고 그 필드를 alias로 조회합니다. `count(alias)`와
+  `sum` / `avg` / `min` / `max(field, alias)`는 집계를 alias로 조회합니다. `groupBy`가 없으면 `where`가 남긴
+  모든 행에 대해 한 행이 됩니다.
+- 각 메서드의 마지막 인자는 선택 조건으로, `where`가 받는 것과 같은 `Specification`입니다. `ELSE` 없이
+  `CASE WHEN 조건 THEN 필드 END`(count는 `THEN 1`)로 쓰이므로 조건이 맞지 않는 행은 NULL이 되고, NULL은 어떤 집계에도
+  들어가지 않습니다: count는 조건이 맞는 행만 세고, 맞는 행이 없으면 `SUM`, `AVG`, `MIN`, `MAX`는 0이 아니라
+  `null`입니다. 조건의 enum 값은 `where`에서처럼 컬럼에 저장된 코드(`@db(code)`)와 비교됩니다.
+  `Q.PurchaseOrder.customer().grade(Op.EQ, "VIP")`처럼 연관을 거치는 조건은 `where`에서처럼 쿼리 전체에 그 연관을
+  조인합니다: 연관이 없는 행(고객이 없는 주문)은 그 열만이 아니라 모든 열에서 빠집니다. 그런 행을 남기려면 연관을
+  LEFT로 조인하는 `Specification`으로 조건을 씁니다:
+  `(root, query, cb) -> cb.equal(root.join("customer", JoinType.LEFT).get("grade"), "VIP")`.
+- `having(alias, op, value)`는 alias로 가리킨 집계나 `groupBy` 열이 값과 비교해 맞는 그룹만 남깁니다:
+  `EQ`, `NEQ`, `GT`, `GTE`, `LT`, `LTE`. `having`을 여러 번 부르면 모두 맞아야 합니다.
+- `orderBy(alias, ascending)`, `orderByAsc(alias)`, `orderByDesc(alias)`는 alias로 가리킨 조회 열로 정렬합니다.
+  리포지토리에는 그런 열이 없으므로, 이렇게 정렬한 spec은 리포지토리가 거절합니다.
+- `list(em, Dto.class)`는 DBMS 포트가 결과를 채우듯 각 행을 alias로 DTO에 채웁니다: alias와 이름이 같은 필드가
+  값을 받고, 값은 그 필드의 타입으로 변환됩니다. `list(em, Map.class)`는 `findAllAsMap(em)`의 행을 alias 그대로
+  돌려줍니다. `COUNT`는 `Long`입니다. `AVG`는 소수 부분을 버리지 않는 `Double`입니다(1과 2의 평균은
+  1.5): `INT`의 `AVG`가 소수 부분을 버리는 SQL Server에서는 Hibernate가 먼저 컬럼을 캐스트합니다. `Integer`(또는 `Short`,
+  `Byte`) 필드의 `SUM`은 JPQL의 `SUM`처럼 `Long`입니다: 컬럼을 `BIGINT`로 더하므로 `Integer.MAX_VALUE`를 넘는
+  합계도 담깁니다. `BigDecimal` 필드의 합은 `BigDecimal`입니다. `MIN`과 `MAX`는 필드의 타입이고,
+  컨버터가 있는 필드는 `SUM`, `MIN`, `MAX`에서 자기 타입을 유지합니다 - `money` 필드의 합은 `Money`이고,
+  `quantity` 필드의 합은 `int`인 `Quantity`라서 `Integer.MAX_VALUE`를 넘으면 실패합니다. 값 하나짜리
+  타입(`Long`, `String`)은 첫 번째 열을 받습니다.
+- 그룹으로 묶은 spec의 행은 그룹입니다. `count(em)`과 `findAll(em, type, pageable)`은 묶기 전의 행을 세게 되므로,
+  `groupBy`나 집계가 있는 spec에서는 `IllegalStateException`을 던지고, 리포지토리의 `findAll(spec)`도
+  마찬가지입니다. 그룹 수는 `list(em, type).size()`입니다.
+- 두 날짜 사이 일수의 평균은 제공하지 않습니다: Criteria API에는 이식 가능한 날짜 차이가 없습니다. 그런 값은
+  DBMS 포트의 SQL로 구합니다.
+
 ### 서브쿼리
 ```java
 .subquery(Q.RentCompany.getComId(), Op.IN,
@@ -410,6 +467,7 @@ List<RentCompany> results = repository.findAll(query);
 List<RentalDTO> dtos = query.findAll(em, RentalDTO.class);
 List<RentalDTO> paged = query.findAll(em, RentalDTO.class, pageable);
 List<Map<String, Object>> maps = query.findAllAsMap(em);
+List<RentalDTO> rows = query.list(em, RentalDTO.class);   // filled by alias, as a DBMS port's result
 long count = query.count(em);
 ```
 
@@ -727,4 +785,4 @@ entity:
   멈춘 실행은 DSL 이 더 만들지 않는 생성 파일을 지우지 않습니다 - 읽지 못한 파일이 선언한 엔티티의 DTO·매퍼 등이 그대로
   남고(`generated files the DSL no longer produces are kept until the model check passes`), YAML 을 고친 다음 실행이
   정리합니다. 주석(`#`)이나 빈 줄만 있는 파일(모델 파일을 주석으로 꺼 둔 경우)은 빈 파일처럼 `* EMPTY:` 로 건너뜁니다.
-  2.x 생성기(`elcore`)는 그대로 경고만 합니다.
+  2.x 생성기는 그대로 경고만 합니다.

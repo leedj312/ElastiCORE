@@ -81,9 +81,10 @@ public class MapperAssembleRules implements CodeRules {
                 .line(fwd, "        return to;")
                 .line(fwd, "    }");
         // 2.x writes no list methods for an @embeddable (MapperSrcPublisher), and the
-        // 2.x-compatible mapper neither (issue 475). The 3.0 ones keep them: a
-        // List<X> @dtype(List<XDTO>) field maps through toXDTOList.
-        boolean lists = !(code.compatible() && e.isEmbeddableType(en));
+        // 2.x-compatible mapper neither (issue 475) - unless a field holds its DTO as a
+        // list: List<X> @dtype(List<XDTO>) maps through toXDTOList, and without it the
+        // mapper did not compile. The 3.0 ones always keep them.
+        boolean lists = !(code.compatible() && e.isEmbeddableType(en)) || e.isListMappedDto(dto);
         if (lists) {
             code.line(fwd, SEP)
                     .line(fwd, SEP)
@@ -165,14 +166,17 @@ public class MapperAssembleRules implements CodeRules {
         }
         // An abstract entity has no instance to make: a DTO can only update a row that is there.
         if (!code.compatible() && e.isKnownAbstractEntity(en)) return;
+        DtoDefaults.createDefaults(code, e, rev);
+        boolean defaults = DtoDefaults.hasCreateDefaults(code, e);
         code.line(rev, "    public static %s toEntity(%s from){", en, dto)
                 .line(rev, "        return toEntity(from,MappingContext.withGuard(2,null));")
                 .line(rev, "    }")
                 .line(rev, "    public static %s toEntity(%s from,MappingContext c1){", en, dto)
                 .line(rev, "        MappingContext c=c1!=null?c1.getChild():null;")
                 .line(rev, "        if(c!=null && !c.checkEnable()) return null;")
-                .line(rev, "        if(from==null) return null;")
-                .line(rev, "        %s to = new %s();", en, en)
+                .line(rev, "        if(from==null) return null;");
+        if (defaults) code.line(rev, "        createDefaults(from);");
+        code.line(rev, "        %s to = new %s();", en, en)
                 .line(rev, "        mapping(from,to,c);")
                 .line(rev, "        return to;")
                 .line(rev, "    }");
@@ -185,8 +189,9 @@ public class MapperAssembleRules implements CodeRules {
                     .line(rev, "    public static %s toEntity(%s from, MappingContext c1, EntityManager em){", en, dto)
                     .line(rev, "        MappingContext c=c1!=null?c1.getChild():null;")
                     .line(rev, "        if(c!=null && !c.checkEnable()) return null;")
-                    .line(rev, "        if(from==null) return null;")
-                    .line(rev, "        %s to = new %s();", en, en)
+                    .line(rev, "        if(from==null) return null;");
+            if (defaults) code.line(rev, "        createDefaults(from);");
+            code.line(rev, "        %s to = new %s();", en, en)
                     .line(rev, "        mapping(from,to,c,em);")
                     .line(rev, "        return to;")
                     .line(rev, "    }");

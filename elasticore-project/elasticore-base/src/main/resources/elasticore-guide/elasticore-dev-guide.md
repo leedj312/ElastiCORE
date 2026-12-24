@@ -3,9 +3,9 @@
 ## 1. Code generation pipeline
 
 ```bash
-./gradlew elcore                # generate code (default)
-./gradlew elcore -Pmode=valid   # validation mode (shows the diff without writing files)
-./gradlew elcore -Pmode=clean   # delete generated code
+./gradlew elcore                # generate code: the 3.0 code, or 2.x's with output = 'v2' (-Pv2 for one run)
+./gradlew elcore -Pmode=valid   # check without writing files (3.0 code: the same as elcoreValidate)
+./gradlew elcore -Pmode=clean   # delete the files 2.x generated (2.x code only)
 ```
 
 - The `@ElastiCore` annotation processor loads the YAML model files under `src/main/resources/blueprint/{domain}/`
@@ -26,7 +26,7 @@ Checks that the generated code is consistent before the build. It writes no file
 
 - Skips downloading remote (HTTP) resources and uses the local cache only
 - In a CI/CD pipeline, you can use `./gradlew elcore -Pmode=valid` as a step before the build
-- A project on the 3.0 rule engine (`elcore3`, the default): `./gradlew elcoreValidate` (`elasticore-rule-guide.md`, "Check in CI")
+- The table is 2.x's. In a project on the 3.0 code (the default) the same command runs `elcoreValidate` (`elasticore-rule-guide.md`, "Check in CI")
 
 ### Multi-module generation
 
@@ -60,6 +60,7 @@ task elcore(type: JavaExec) {
 - When `elasticore.modules` is set, the generator runs in multi-module mode
 - It loads the models of all modules first, then generates code into each module's `src/main/java`
 - For cross-module entity references, the imports are generated correctly
+- This task is the 2.x generator. In a project whose sources are the 3.0 code (`.elasticore/generated-base.zip`) it stops and writes nothing (up to 3.0.261221 it wrote 2.x code over them): use the plugin's `elcore` there
 - The `-Pmode=valid` validation mode also works in multi-module projects
 
 ---
@@ -156,7 +157,7 @@ CoreService calls a hook right before it saves, after the request has written to
 | Hook | When to use it |
 |---|---|
 | `beforeSave(entity)` | Work that needs only the entity: recompute a total, stamp a status |
-| `beforeSave(entity, request)` | Work that needs to know **what the request carried**: hash a password |
+| `beforeSave(entity, request)` | Work that needs to know **what the request carried**: hash a password that is not `@password` |
 
 ```java
 // hash the password only when the request has one - no need to override each of the four paths
@@ -165,6 +166,8 @@ protected void beforeSave(Customer customer, CustomerDTO request) {
     if (request.getPassword() != null) customer.setPassword(passwords.encode(request.getPassword()));
 }
 ```
+- Not for a `@password` field, an inherited one included: the service has hashed it before `beforeSave` runs, and a hash of the hash
+  signs nobody in.
 - The default `beforeSave(entity, request)` calls `beforeSave(entity)`, so you can override either one.
 - For work that must happen "only when first saved", such as the price and total of a new order, tell the cases apart by state: `if (order.getStatus() == null) order.place(...)`.
 - **Refusing is safe.** Throw from `beforeSave` (or let a check the write makes throw - a reference to a row that does not
@@ -335,8 +338,8 @@ Specification<VendorInfo> spec = Q.VendorInfo.vendorName(Op.ILIKE, "acme");
 **Difference between DSL `@search` and runtime `Op`:**
 - `@search` -> MapperSrcPublisher generates the Specification code at build time (symbols: `>`, `>=`, `like`, and so on)
 - `Op` -> builds a Specification programmatically at runtime (supports more operations: NEQ, IS_NULL, the case-insensitive `I*` operators, and so on)
-- `IS_NULL` / `IS_NOT_NULL` are also available in the DSL: `@search(isnull)` creates `<field>Empty: Boolean` in the search DTO and
-  generates `isNull` for `true` and `isNotNull` for `false` (v3 bundles, annotation-guide 3.4.1). If the search only needs to check whether that one field
+- `IS_NULL` / `IS_NOT_NULL` are also available in the DSL: `@searchFlag(<field>Empty, isNull)` creates `<field>Empty: Boolean` in the search DTO and
+  generates `isNull` for `true` and `isNotNull` for `false` (v3 bundles, annotation-guide 3.4.2; `isNotNull`, `isTrue`/`isFalse` and `isEmpty`/`isNotEmpty` too). If the search only needs to check whether that one field
   is empty, you do not have to hand-write `Q`/`Op`.
 
 ---
@@ -380,6 +383,60 @@ JoinSpec<RentCompany> query = Q.$RentCompany.joinSpec();
 .select(Q.RentCompany.getComName(), "name")
 ```
 
+### Group by and aggregates
+One query answers one row per group, and each column is an aggregate over the group's rows, with a condition of its own
+when it has one. A summary per customer, for example, needs no native SQL:
+
+```java
+List<CustomerOrderSummary> rows = Q.PurchaseOrder.joinSpec()
+        .where(Q.PurchaseOrder.status(Op.NEQ, OrderStatus.CANCELLED))
+        .groupBy(Q.PurchaseOrder.customer().getCustomerId(), "customerId")
+        .count("placed")                                                           // COUNT(1)
+        .count("notShipped", Q.PurchaseOrder.status(Op.NEQ, OrderStatus.SHIPPED))  // COUNT(CASE WHEN ... THEN 1 END)
+        .sum(Q.PurchaseOrder.getTotal(), "revenue",
+                Q.PurchaseOrder.status(Op.EQ, OrderStatus.SHIPPED))                // SUM(CASE WHEN ... THEN total END)
+        .having("placed", Op.GTE, 2)                                               // HAVING COUNT(1) >= 2
+        .orderByDesc("revenue")
+        .list(em, CustomerOrderSummary.class);
+
+public class CustomerOrderSummary {   // filled by alias
+    private Long customerId;
+    private Integer placed;           // a COUNT is a Long; an Integer field takes it too
+    private Long notShipped;
+    private Money revenue;            // the sum of a money field is a Money
+}
+```
+
+- `groupBy(field, alias)` groups the rows by the field and selects it under the alias. `count(alias)` and
+  `sum` / `avg` / `min` / `max(field, alias)` select an aggregate under its alias; without `groupBy` they make one row
+  over every row the `where` keeps.
+- The last argument of each is an optional condition, the `Specification` that `where` takes. It is written as
+  `CASE WHEN condition THEN field END` (`THEN 1` for a count) with no `ELSE`, so a row it does not hold for is NULL,
+  which no aggregate takes: a count counts only the rows it holds for, and a `SUM`, `AVG`, `MIN` or `MAX` of no such
+  row is `null`, not 0. An enum value in it is compared with the code the column stores (`@db(code)`), as in a `where`.
+  A condition through an association, such as `Q.PurchaseOrder.customer().grade(Op.EQ, "VIP")`, joins it for the
+  whole query, as a `where` does: a row without it - an order with no customer - leaves every column, not only that
+  one. To keep such rows, write the condition as a `Specification` that joins it left:
+  `(root, query, cb) -> cb.equal(root.join("customer", JoinType.LEFT).get("grade"), "VIP")`.
+- `having(alias, op, value)` keeps the groups whose aggregate or `groupBy` column, named by its alias, compares with the
+  value: `EQ`, `NEQ`, `GT`, `GTE`, `LT` or `LTE`. Several `having` calls must all hold.
+- `orderBy(alias, ascending)`, `orderByAsc(alias)` and `orderByDesc(alias)` order by a selected column named by its
+  alias. A repository has no such column, and refuses a spec ordered so.
+- `list(em, Dto.class)` fills each row into the DTO by alias, as a DBMS port fills its result: the field named as the
+  alias takes the value, converted to the field's type. `list(em, Map.class)` answers the rows of `findAllAsMap(em)`,
+  the aliases as given. A `COUNT` is a `Long`. `AVG` is a `Double` that keeps its fraction (the average of 1 and 2 is
+  1.5): on SQL Server, whose own `AVG` of an `INT` drops it, Hibernate casts the column first. A `SUM` of an `Integer`
+  (or `Short`, `Byte`) field is a `Long`, as JPQL's `SUM`: the column is summed as a `BIGINT`, so a total past
+  `Integer.MAX_VALUE` fits. A `BigDecimal` field's sum is a `BigDecimal`. `MIN` and `MAX` are of the field's type,
+  and a field with a converter keeps its type in `SUM`, `MIN` and `MAX` - a `money` field's sum is a `Money`, and a
+  `quantity` field's a `Quantity`, an `int`: past `Integer.MAX_VALUE` it fails. A type of one value (`Long`,
+  `String`) takes the first column.
+- A grouped spec's rows are its groups. `count(em)` and `findAll(em, type, pageable)` would count the rows before they
+  are grouped, so on a spec with `groupBy` or an aggregate they throw `IllegalStateException`, and so does a
+  repository's `findAll(spec)`. The number of groups is `list(em, type).size()`.
+- An average of the days between two dates is not offered: the Criteria API has no portable date difference. A DBMS
+  port's SQL is the way for that one.
+
 ### Subquery
 ```java
 .subquery(Q.RentCompany.getComId(), Op.IN,
@@ -410,6 +467,7 @@ List<RentCompany> results = repository.findAll(query);
 List<RentalDTO> dtos = query.findAll(em, RentalDTO.class);
 List<RentalDTO> paged = query.findAll(em, RentalDTO.class, pageable);
 List<Map<String, Object>> maps = query.findAllAsMap(em);
+List<RentalDTO> rows = query.list(em, RentalDTO.class);   // filled by alias, as a DBMS port's result
 long count = query.count(em);
 ```
 
@@ -727,4 +785,4 @@ entity:
   A stopped run does not delete generated files that the DSL no longer produces - the DTOs, mappers and so on of an entity declared by the file that could not be read
   stay in place (`generated files the DSL no longer produces are kept until the model check passes`), and the next run after you fix the YAML
   cleans them up. A file that holds only comments (`#`) or blank lines (a model file you turned off by commenting it out) is skipped as `* EMPTY:`, like an empty file.
-  The 2.x generator (`elcore`) only warns, as before.
+  The 2.x generator only warns, as before.

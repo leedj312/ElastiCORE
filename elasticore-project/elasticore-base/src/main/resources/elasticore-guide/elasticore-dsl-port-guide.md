@@ -128,7 +128,17 @@ port:
 #### Parameters
 - `@body` - sent as the request body
 - Path variable: if the URL has `{paramName}`, it is substituted automatically
+  - In the path it is one segment, encoded as Spring's `@PathVariable` encodes it: `a/b` is sent as `a%2Fb`, `C#` as `C%23`. Pass
+    the value as it is, not encoded by your own code. Some servers refuse `%2F` (Tomcat answers 400 unless it is set otherwise);
+    for a path of several segments write one `{paramName}` for each: `/files/{year}/{month}`
+  - A value that is no segment - null, an empty text, `.` or `..` - is refused with an `IllegalArgumentException` that names the
+    method and the parameter, and nothing is sent. Check a value a client sent before the call; if you do not, your API answers 500
+  - In the query (`@get("/search?type={type}")`) it is the value of that parameter, encoded too
 - Anything else: sent as a query parameter
+- An argument that is null: a simple value stays out of the query, and the object beside it is still sent
+- The object of a GET is sent as query parameters, each under its JSON name: a list is one parameter for each element
+  (`tags=a&tags=b`), and a date is the text the DTO's JSON has (`2026-12-12`). A null field is left out, and so is a
+  `@writeonly` field, because addresses are logged. An object inside the object has no query form: send it with `@post`
 - With `contentType="application/x-www-form-urlencoded"` an object parameter is sent as a form. Its names and values
   follow the JSON of the same object:
   - a field goes under its JSON name: `grantType: string @json("grant_type")` is sent as `grant_type`;
@@ -461,8 +471,8 @@ public interface CreditCheckPort {
 
 | Parameter | Where it is sent |
 |---|---|
-| Simple value (string, number, boolean) that is in the URL as `{name}` | Path |
-| Any other simple value | Query parameter |
+| Simple value (string, number, boolean) that is in the URL as `{name}` | Path, as one encoded segment (null, empty, `.` and `..` are refused) |
+| Any other simple value | Query parameter (none if null) |
 | Object, GET | The object's properties as query parameters (null excluded, collections repeated) |
 | Object, any other method | JSON body (no body if null) |
 | Object, `multipart/form-data` + `@contentType` | Part |
@@ -993,10 +1003,11 @@ port:
   - a DTO marked `@proto` (`meta: dto @proto`, or `@grpc`): the protobuf message itself, e.g.
     `public UserListResponse listUsers(UserListRequest request)` when both are marked;
   - an rpc without `params:`: no parameter - the client builds the empty message itself.
-- `Mapper` copies the fields of the same name: strings, numbers and booleans, and a nested DTO read from the message. A
-  field whose DTO and message types differ otherwise is not converted, one way or both - an enumeration, `bytes`, a
-  nested DTO sent as a message, a date or a decimal read back from the message: it is left unset, with only a warning on
-  standard error. Mark such a DTO `@proto` to pass the protobuf message instead.
+- `Mapper` copies the fields of the same name, both ways: strings, numbers and booleans, an enumeration by its constant's
+  name (null in the DTO and unset in the message where the other has no constant of that name, as for `UNRECOGNIZED`),
+  and a nested DTO or a list of them. A field whose DTO and message types differ otherwise is not converted, one way or
+  both - `bytes`, a date or a decimal read back from the message: it is left unset, with only a warning on standard
+  error. Mark such a DTO `@proto` to pass the protobuf message instead.
 - The server stub (`...Provider`) takes and returns the messages. The 3.0 client took and returned the messages for every
   type (elasticore-migration-guide.md, "3.0 → 3.1").
 
