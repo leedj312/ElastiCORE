@@ -129,12 +129,14 @@ public class GrpcStubRules implements CodeRules {
             String params = !rpc.parameter()
                     ? ""
                     : input != null ? syntax.parameter(input, "input") : syntax.parameter(rpc.inputType(), "request");
-            // A server-streaming rpc hands back the messages as they arrive: the stub's
-            // own Iterator, read one message at a time. What the stub returns is what
-            // the method returns, so the response holds the same type.
+            // A server-streaming rpc hands back the messages as they arrive, read one at a
+            // time: the stub's own Iterator, or one that converts each message to the dto:
+            // class as it is read (issue 462).
             String stubReturns =
                     rpc.serverStreaming() ? String.format("Iterator<%s>", rpc.outputType()) : rpc.outputType();
-            String returned = output != null ? output : stubReturns;
+            String returned = output == null
+                    ? stubReturns
+                    : rpc.serverStreaming() ? String.format("Iterator<%s>", output) : output;
             c.varLine("gRpcMethodList", "%s {", syntax.methodSignature("public", returned, rpc.name(), params));
             // The request is built unless the caller passed the message itself.
             if (!rpc.parameter() || input != null) {
@@ -159,6 +161,8 @@ public class GrpcStubRules implements CodeRules {
                     syntax.localVar(stubReturns, "response", String.format("%s.%s(request)", stub, rpc.name())));
             if (output == null) {
                 c.varLine("gRpcMethodList", "    %s", syntax.statement("return response"));
+            } else if (rpc.serverStreaming()) {
+                converting(c, syntax, output);
             } else {
                 c.varLine("gRpcMethodList", "    %s", syntax.localVar(output, "output", syntax.newInstance(output, "")))
                         .varLine(
@@ -208,11 +212,6 @@ public class GrpcStubRules implements CodeRules {
                 .varLine("gRpcDeadline", "");
     }
 
-    /**
-     * A Spring property placeholder as this language's string literal must
-     * spell it: Kotlin reads "${...}" as its own string template, so there it
-     * is escaped to reach Spring as written. Java's is as it always was.
-     */
     /** Whether any rpc of the service sends its output message many times. */
     private static boolean streams(ProtoServiceSpec p) {
         for (ProtoServiceSpec.Rpc rpc : p.rpcs()) {
@@ -221,6 +220,48 @@ public class GrpcStubRules implements CodeRules {
         return false;
     }
 
+    /**
+     * The Iterator a streaming rpc returns for a dto: class: each next() reads
+     * one message off the stub's Iterator and converts it as a unary call does.
+     */
+    private static void converting(SourceCode c, Syntax syntax, String output) {
+        boolean kotlin = syntax == Syntax.KOTLIN;
+        String iterator = String.format("Iterator<%s>", output);
+        c.varLine(
+                        "gRpcMethodList",
+                        "    %s {",
+                        kotlin
+                                ? String.format("return object : %s", iterator)
+                                : String.format("return new %s()", iterator))
+                .varLine(
+                        "gRpcMethodList",
+                        "        %s {",
+                        syntax.methodSignature(syntax.overriding(), "boolean", "hasNext", ""))
+                .varLine("gRpcMethodList", "            %s", syntax.statement("return response.hasNext()"))
+                .varLine("gRpcMethodList", "        }")
+                .varLine(
+                        "gRpcMethodList",
+                        "        %s {",
+                        syntax.methodSignature(syntax.overriding(), output, "next", ""))
+                .varLine(
+                        "gRpcMethodList",
+                        "            %s",
+                        syntax.localVar(output, "output", syntax.newInstance(output, "")))
+                .varLine(
+                        "gRpcMethodList",
+                        "            %s",
+                        syntax.statement(
+                                syntax.genericCall("Mapper.of(response.next(), output)", "execute", "Object", "")))
+                .varLine("gRpcMethodList", "            %s", syntax.statement("return output"))
+                .varLine("gRpcMethodList", "        }")
+                .varLine("gRpcMethodList", kotlin ? "    }" : "    };");
+    }
+
+    /**
+     * A Spring property placeholder as this language's string literal must
+     * spell it: Kotlin reads "${...}" as its own string template, so there it
+     * is escaped to reach Spring as written. Java's is as it always was.
+     */
     private static String placeholder(Syntax syntax, String property) {
         return (syntax == Syntax.KOTLIN ? "\\" : "") + "${" + property + "}";
     }

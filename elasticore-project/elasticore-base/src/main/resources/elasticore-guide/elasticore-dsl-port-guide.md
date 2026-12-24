@@ -1022,7 +1022,23 @@ rpc fetch (FileFetchReq) returns (stream FileChunk);
 ```
 
 ```java
-// client
+// client - FileChunk a plain dto: class
+public Iterator<com.example.dto.FileChunk> fetch(com.example.dto.FileFetchReq input) {
+    ...
+    Iterator<FileChunk> response = stub().fetch(request);
+    return new Iterator<com.example.dto.FileChunk>() {
+        public boolean hasNext() {
+            return response.hasNext();
+        }
+        public com.example.dto.FileChunk next() {
+            com.example.dto.FileChunk output = new com.example.dto.FileChunk();
+            Mapper.of(response.next(), output).execute();
+            return output;
+        }
+    };
+}
+
+// client - FileChunk marked @proto
 public Iterator<FileChunk> fetch(FileFetchReq request) {
     Iterator<FileChunk> response = stub().fetch(request);
     return response;
@@ -1036,13 +1052,13 @@ public void fetch(FileFetchReq request, StreamObserver<FileChunk> responseObserv
 ```
 
 - The `stream` is on the rpc, not on the type: the message collected is `FileChunk` itself.
-- The client returns the stub's own `Iterator`, read one message at a time - **not** the `dto:` class, even for a plain
-  DTO: converting every message of a stream copies each one, which is what streaming was there to avoid. Declaring a
-  plain `dto:` type as a streaming return says so with a warning; mark it `@proto` to say it in the model.
+- The client returns an `Iterator`, read one message at a time. For a plain `dto:` type each `next()` converts the
+  message it reads with `Mapper.of`, as a unary call does; a type marked `@proto` returns the stub's own `Iterator` of
+  the message, with no copy per message.
 - The server stub keeps its signature - the observer already takes many messages - and calls `onNext` for each one
   before `onCompleted`.
 - Client streaming and bidirectional streaming are not read: `stream` is taken on the return type only.
-- `stream` on a port that is not a `proto` port is a warning, and the type is left as written.
+- `stream` on a port that is not a `proto` port is a warning, and the method returns the type without it.
 
 ### Build setup for gRPC
 

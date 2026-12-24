@@ -46,10 +46,7 @@ public class GrpcServerStreamingTest {
             "    port: com.example.file.port",
             "");
 
-    /**
-     * FileChunk is a plain dto: type on purpose - the client still reads the
-     * message, and the generator says so.
-     */
+    /** FileChunk is a plain dto: type: the client converts each message to it as it is read. */
     private static final String MODEL = String.join(
             "\n",
             "port:",
@@ -70,6 +67,9 @@ public class GrpcServerStreamingTest {
             "    fields:",
             "      data: byte[]",
             "");
+
+    /** The same model with FileChunk marked proto: the client hands back the message itself. */
+    private static final String PROTO_MODEL = MODEL.replace("  FileChunk:\n", "  FileChunk:\n    meta: dto @proto\n");
 
     /** stream is a gRPC word: an HTTP port has no way to send a type many times. */
     private static final String HTTP_MODEL = String.join(
@@ -100,21 +100,29 @@ public class GrpcServerStreamingTest {
 
         // The input side is untouched - a plain dto: goes in as it always did. Only the
         // return is a stream, and the messages come back as the stub reads them.
+        // A plain dto: is converted one message at a time, as the caller reads it.
         String client = found(project, "FileServePortServiceClient.java");
         assertTrue(
                 client.contains(String.join(
                         "\n",
-                        "    public Iterator<FileChunk> fetch(com.example.file.dto.FileFetchReq input) {",
+                        "    public Iterator<com.example.file.dto.FileChunk> fetch(com.example.file.dto.FileFetchReq input) {",
                         "        FileFetchReq.Builder builder = FileFetchReq.newBuilder();",
                         "        Mapper.of(input, builder).execute();",
                         "        FileFetchReq request = builder.build();",
                         "        Iterator<FileChunk> response = stub().fetch(request);",
-                        "        return response;",
+                        "        return new Iterator<com.example.file.dto.FileChunk>() {",
+                        "            public boolean hasNext() {",
+                        "                return response.hasNext();",
+                        "            }",
+                        "            public com.example.file.dto.FileChunk next() {",
+                        "                com.example.file.dto.FileChunk output = new com.example.file.dto.FileChunk();",
+                        "                Mapper.of(response.next(), output).execute();",
+                        "                return output;",
+                        "            }",
+                        "        };",
                         "    }")),
                 client);
         assertTrue(client.contains("import java.util.Iterator;"), client);
-        // The messages are not converted one by one: that copy is what streaming avoids.
-        assertFalse(client.contains("Mapper.of(response"), client);
 
         // The server stub's signature is unchanged - the observer takes many messages.
         String provider = found(project, "FileServePortServiceProvider.java");
@@ -124,14 +132,22 @@ public class GrpcServerStreamingTest {
                 provider);
     }
 
-    /** A plain dto: type as a streaming return is said, and the model can say it with proto. */
+    /** A type marked proto is the message: the client hands back the stub's own Iterator. */
     @Test
-    public void aDtoReturnedAsAStreamIsSaid() throws Exception {
-        Generated generated = run(project(MODEL));
-
+    public void aProtoTypeReturnedAsAStreamIsTheMessage() throws Exception {
+        File project = project(PROTO_MODEL);
+        Generated generated = run(project);
         assertEquals(0, generated.exitCode);
-        assertTrue(generated.said.contains("returns stream FileChunk, a dto: type"), generated.said);
-        assertTrue(generated.said.contains("Mark FileChunk proto"), generated.said);
+
+        String client = found(project, "FileServePortServiceClient.java");
+        assertTrue(
+                client.contains(String.join(
+                        "\n",
+                        "        Iterator<FileChunk> response = stub().fetch(request);",
+                        "        return response;",
+                        "    }")),
+                client);
+        assertFalse(client.contains("Mapper.of(response"), client);
     }
 
     /** On a port of another protocol the word is said, and the method still generates. */
@@ -143,6 +159,10 @@ public class GrpcServerStreamingTest {
         assertEquals(0, generated.exitCode);
         assertTrue(generated.said.contains("FileHttpPortService.download"), generated.said);
         assertTrue(generated.said.contains("is no proto port"), generated.said);
+        // The interface compiles: the word is dropped, the type is returned as it is.
+        String port = found(project, "FileHttpPortService.java");
+        assertFalse(port.contains("stream "), port);
+        assertTrue(port.contains("FileChunk download("), port);
     }
 
     // ------------------------------------------------------------------

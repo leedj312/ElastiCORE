@@ -226,6 +226,70 @@ public class GrpcStubTest {
         assertFalse(out.contains("Mapper.of("), out);
     }
 
+    /** The same rpc whose return is a plain dto: class rather than one marked proto. */
+    private ProtoServiceSpec streamingDto() {
+        return new ProtoServiceSpec("FileServeGrpcService", "kr.co.acme.grpc")
+                .rpc(
+                        "fetch",
+                        "FileFetchReq",
+                        "FileChunk",
+                        "sends the file in chunks",
+                        true,
+                        null,
+                        "kr.co.acme.dto.FileChunk",
+                        true)
+                .server(true)
+                .client(true, null);
+    }
+
+    /** A stream of a plain DTO converts each message as next() reads it. */
+    @Test
+    public void javaClient_ofAStreamingRpcConvertsEachMessageToTheDto() {
+        String out = render(streamingDto(), "grpc_svc_client", SourceCode.TemplateSet.COMPATIBLE);
+
+        assertTrue(
+                out.contains(String.join(
+                        "\n",
+                        "    public Iterator<kr.co.acme.dto.FileChunk> fetch(FileFetchReq request) {",
+                        "        Iterator<FileChunk> response = blockingStub.fetch(request);",
+                        "        return new Iterator<kr.co.acme.dto.FileChunk>() {",
+                        "            public boolean hasNext() {",
+                        "                return response.hasNext();",
+                        "            }",
+                        "            public kr.co.acme.dto.FileChunk next() {",
+                        "                kr.co.acme.dto.FileChunk output = new kr.co.acme.dto.FileChunk();",
+                        "                Mapper.of(response.next(), output).execute();",
+                        "                return output;",
+                        "            }",
+                        "        };",
+                        "    }")),
+                out);
+        assertTrue(out.contains("import java.util.Iterator;"), out);
+    }
+
+    @Test
+    public void kotlinClient_ofAStreamingRpcConvertsEachMessageToTheDto() {
+        String out = render(streamingDto(), "grpc_svc_client", SourceCode.TemplateSet.KOTLIN);
+
+        assertTrue(
+                out.contains(String.join(
+                        "\n",
+                        "    fun fetch(request: FileFetchReq): Iterator<kr.co.acme.dto.FileChunk> {",
+                        "        val response = stub().fetch(request)",
+                        "        return object : Iterator<kr.co.acme.dto.FileChunk> {",
+                        "            override fun hasNext(): Boolean {",
+                        "                return response.hasNext()",
+                        "            }",
+                        "            override fun next(): kr.co.acme.dto.FileChunk {",
+                        "                val output = kr.co.acme.dto.FileChunk()",
+                        "                Mapper.of(response.next(), output).execute<Any>()",
+                        "                return output",
+                        "            }",
+                        "        }",
+                        "    }")),
+                out);
+    }
+
     /** An rpc with no parameter takes none; the client sends the empty message itself. */
     @Test
     public void javaClient_takesNothingForAnRpcWithoutParameter() {

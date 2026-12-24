@@ -1022,7 +1022,23 @@ rpc fetch (FileFetchReq) returns (stream FileChunk);
 ```
 
 ```java
-// 클라이언트
+// 클라이언트 - FileChunk 가 보통의 dto: 클래스
+public Iterator<com.example.dto.FileChunk> fetch(com.example.dto.FileFetchReq input) {
+    ...
+    Iterator<FileChunk> response = stub().fetch(request);
+    return new Iterator<com.example.dto.FileChunk>() {
+        public boolean hasNext() {
+            return response.hasNext();
+        }
+        public com.example.dto.FileChunk next() {
+            com.example.dto.FileChunk output = new com.example.dto.FileChunk();
+            Mapper.of(response.next(), output).execute();
+            return output;
+        }
+    };
+}
+
+// 클라이언트 - FileChunk 를 @proto 로 표시
 public Iterator<FileChunk> fetch(FileFetchReq request) {
     Iterator<FileChunk> response = stub().fetch(request);
     return response;
@@ -1036,13 +1052,13 @@ public void fetch(FileFetchReq request, StreamObserver<FileChunk> responseObserv
 ```
 
 - `stream` 은 타입이 아니라 rpc 에 붙습니다: 수집되는 메시지는 `FileChunk` 그대로입니다.
-- 클라이언트는 스텁의 `Iterator` 를 그대로 돌려주고 메시지를 하나씩 읽습니다 - 보통의 `dto:` 타입이어도 **DTO 클래스가
-  아닙니다**: 스트림의 메시지를 전부 변환하면 조각마다 복사가 생기고, 그것이 스트리밍으로 피하려던 일입니다. 보통의
-  `dto:` 타입을 스트리밍 반환으로 적으면 경고로 알려 줍니다. 모델에 그 뜻을 적으려면 `@proto` 로 표시합니다.
+- 클라이언트는 `Iterator` 를 돌려주고 메시지를 하나씩 읽습니다. 보통의 `dto:` 타입이면 `next()` 마다 읽은 메시지를
+  단항 호출처럼 `Mapper.of` 로 변환합니다. `@proto` 로 표시한 타입이면 스텁의 `Iterator` 를 그대로 돌려주고, 메시지마다
+  복사하지 않습니다.
 - 서버 스텁은 시그니처가 그대로입니다 - 옵저버가 이미 여러 메시지를 받습니다 - 메시지마다 `onNext` 를 부른 뒤
   `onCompleted` 를 부릅니다.
 - 클라이언트 스트리밍과 양방향 스트리밍은 읽지 않습니다: `stream` 은 반환 타입에서만 봅니다.
-- `proto` 포트가 아닌 포트의 `stream` 은 경고이고, 타입은 적힌 그대로 둡니다.
+- `proto` 포트가 아닌 포트의 `stream` 은 경고이고, 메서드는 `stream` 을 뺀 타입을 돌려줍니다.
 
 ### gRPC 빌드 설정
 
